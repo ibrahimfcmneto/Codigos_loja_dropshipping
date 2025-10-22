@@ -1,0 +1,260 @@
+
+
+    <script type="text/javascript">
+        // Variáveis globais
+        const skipCart = false;
+        const productData = {{ product | json }};
+        const baseUrl_checkout = 'https://www.holzuhr.store/';
+        const baseUrl_api = 'https://api.koopfy.com';
+        let item_count = 1;
+        let total_price = 0;
+
+        // Captura UTMs e armazena no LocalStorage
+        function getUTMParams() {
+          const params = new URLSearchParams(window.location.search);
+          const utmData = {
+            utm_source: params.get("utm_source"),
+            utm_medium: params.get("utm_medium"),
+            utm_campaign: params.get("utm_campaign"),
+            utm_term: params.get("utm_term"),
+            utm_content: params.get("utm_content")
+        };
+        
+        if (utmData.utm_source) {
+            localStorage.setItem("utm", JSON.stringify(utmData));
+        }
+       }
+
+
+        // Evento que aguarda o carregamento do DOM
+        document.addEventListener('DOMContentLoaded', function () {
+
+            getUTMParams(); // Captura UTMs ao carregar a página
+
+            // Função para obter detalhes do produto quando skipCart é verdadeiro
+            async function getProductDetails() {
+                const variantInput = document.querySelector("input[name='id']");
+                const quantityInput = document.querySelector("input[name='quantity']");
+                const quantity = quantityInput ? parseInt(quantityInput.value, 10) : 1;
+
+                let variantId;
+                if (variantInput) {
+                    variantId = parseInt(variantInput.value, 10);
+                } else if (productData.variants.length > 0) {
+                    variantId = productData.variants[0].id; // Pega a primeira variante caso não haja input
+                } else {
+                    console.error("Nenhuma variante disponível para o produto.");
+                    return [];
+                }
+
+                const variant = productData.variants.find(v => v.id === variantId);
+                
+                if (variant) {
+                    return [{
+                        productId: productData.id,
+                        variantId: variant.id,
+                        title: productData.title,
+                        option: variant?.title || null,
+                        price: variant.price / 100,
+                        compare_at_price: variant?.compare_at_price ? variant.compare_at_price / 100 : null,
+                        image: variant.featured_image ? variant.featured_image.src : productData.featured_image,
+                        quantity
+                    }];
+                }
+
+                // Retorna os dados do produto principal se a variante não for encontrada
+                return [{
+                    productId: productData.id,
+                    variantId: productData.variants.length > 0 ? productData.variants[0].id : null,
+                    title: productData.title,
+                    price: productData.price / 100,
+                    compare_at_price: productData.compare_at_price ? productData.compare_at_price / 100 : null,
+                    image: productData.featured_image ? productData.featured_image.src : null,
+                    quantity
+                }];
+            }
+
+            // Função para buscar detalhes do carrinho
+            async function fetchCartDetails() {
+
+                const response = await fetch('/cart.js');
+
+                if (!response.ok) {
+                    throw new Error('Network response was not ok');
+                }
+
+                const cart = await response.json();
+                item_count = cart.item_count;
+                total_price = cart.total_price / 100;
+
+                return cart.items.map(item => ({
+                    productId: item.product_id,
+                    variantId: item.variant_id,
+                    title: item.product_title || null,
+                    option: item.variant_title ? item.variant_title : null,
+                    price: item.line_price ? (item.line_price / item.quantity / 100) : (item.price / 100),
+                    compare_at_price: item.discounted_price ? (item.price + item.discounted_price) / 100 : item.price / 100,
+                    image: item.featured_image ? item.featured_image.url : null,
+                    quantity: item.quantity,
+                }));
+            }
+
+            // Função para redirecionar para o checkout da Koopfy
+            async function redirectToKoopfyCheckout(cartItems, button) {
+                const sellerId = '4cd90b2c-1ffc-45af-978e-45748f45a2db';
+   
+                // Verificação da moeda e idioma
+                const currency = window.Shopify?.currency?.active;
+                const language = document.documentElement.lang;
+
+                // Recupera UTMs
+                let utmParams = {};
+                try {
+                  const storedUtm = localStorage.getItem("utm");
+                  utmParams = storedUtm ? JSON.parse(storedUtm) : {};
+                } catch (error) {
+                  console.error("Erro ao parsear UTM:", error);
+                  utmParams = {};
+                }
+
+                const utmQuery = new URLSearchParams(utmParams).toString();
+
+
+                try {
+        
+                   // Verifica se já existe uma sessão ativa com os mesmos itens
+                   let storedSession = localStorage.getItem('checkoutSession_4cd90b2c-1ffc-45af-978e-45748f45a2db');
+                   if (storedSession) {
+                     storedSession = JSON.parse(storedSession);
+                   }
+
+                    const sessionId = null;
+                   const payload = { sellerId, item_count, total_price, cartItems, currency, language, utmParams, sessionId };
+ 
+                    if(storedSession && storedSession.expiration > Date.now()){
+                      payload.sessionId = storedSession.checkoutSessionId;
+                    }
+
+                    const response = await fetch(`${baseUrl_api}/checkout/create-checkout-session`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) {
+                        throw new Error(`Erro na resposta da API: ${response.statusText}`);
+                    }
+
+                    const { checkoutSessionId } = await response.json();
+                    if (!checkoutSessionId) {
+                        throw new Error('Sessão de checkout não foi criada');
+                    }
+
+                    // Defina o tempo de expiração, por exemplo, 15 minutos (em milissegundos)
+                   const expirationTime = Date.now() + 15 * 60 * 1000; // Expiração em 15 minutos
+
+                   // Armazene os dados da sessão junto com a data de expiração no localStorage
+                   localStorage.setItem('checkoutSession_4cd90b2c-1ffc-45af-978e-45748f45a2db', JSON.stringify({
+                       checkoutSessionId,
+                       expiration: expirationTime
+                   }));
+
+                    const customCheckoutUrl = `${baseUrl_checkout}/checkout?sid=${sellerId}&session_id=${checkoutSessionId}&${utmQuery}`;
+                    window.location.href = customCheckoutUrl;
+                } catch (error) {
+                    console.error('Erro ao redirecionar para o checkout customizado:', error);
+                    button.innerHTML = button.dataset.originalText;
+                    button.disabled = false;
+                } finally {
+                    // Garante que o botão sempre será restaurado, independentemente do erro
+                    button.disabled = false;
+                    button.innerHTML = button.dataset.originalText;
+                }
+            }
+
+         
+
+            // Função para mostrar o spinner
+            function showSpinner(target) {
+              target.disabled = true;
+              target.dataset.originalText = target.innerHTML;
+              target.innerHTML = `
+    <div class="spinner-border" role="status" style="width: 1.5rem; height: 1.5rem; border-width: 0.2rem; display: inline-block; border-color: white; border-style: dotted;">
+    </div>
+    <style>
+        .spinner-border {
+            width: 1.5rem;
+            height: 1.5rem;
+            border-width: 0.2rem;
+            border-color: #ffffff transparent transparent transparent;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+`;
+            }
+
+            // Função para verificar se o botão clicado é um botão de checkout
+            function isCheckoutButton(target) {
+                return target.matches('.checkout-button, [data-action="checkout"], [name="checkout"], .btn-checkout');
+            }
+
+            // Função para interceptar cliques no checkout
+            async function interceptCheckoutClicks(event) {
+                const target = event.target.closest('button, a, input[type="button"], input[type="submit"]');
+                if (!target) return;
+                
+                if ( target.matches('[data-action="add-to-cart"], [name="add"], .add-to-cart-button') || 
+                     target.matches('button.button--xl') || 
+                     target.closest('buy-buttons') || 
+                     target.matches('#StickyAddToCart, .product-form__add-button') ) {
+                    if (skipCart === true && productData) {
+                        event.preventDefault();
+
+                        showSpinner(target);
+
+                        const cartItems = await getProductDetails(); 
+                        redirectToKoopfyCheckout(cartItems, target);
+                    }
+                } else if (target.matches('.shopify-payment-button__button--unbranded')) {
+                    event.preventDefault();
+                    
+                    showSpinner(target);
+
+                    const cartItems = await getProductDetails(); 
+                    redirectToKoopfyCheckout(cartItems, target);
+                }
+
+                if (isCheckoutButton(target)) {
+                    event.preventDefault();
+
+                    showSpinner(target);
+
+                    const cartItems = await fetchCartDetails(target); 
+                    redirectToKoopfyCheckout(cartItems, target);
+                }
+            }
+
+            document.body.addEventListener('click', interceptCheckoutClicks);
+
+            // Observador de mutações para interceptar cliques em elementos adicionados dinamicamente
+            const observer = new MutationObserver(mutations => {
+                mutations.forEach(mutation => {
+                    if (mutation.type === 'childList') {
+                        mutation.addedNodes.forEach(node => {
+                            if (node.nodeType === 1) {
+                                node.addEventListener('click', interceptCheckoutClicks);
+                            }
+                        });
+                    }
+                });
+            });
+
+            observer.observe(document.body, { childList: true, subtree: true });
+        });
+    </script>
